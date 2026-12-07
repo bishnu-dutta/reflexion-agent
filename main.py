@@ -1,6 +1,7 @@
 from typing import Literal
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 
 from chains import first_responder, revisor
@@ -22,10 +23,14 @@ def revise_node(state: MessagesState):
 
 
 def event_loop(state: MessagesState) -> Literal["execute_tools", END]:
-    """Decide whether to continue or END based on iteration count."""
-    count_tool_visits = sum(isinstance(item, ToolMessage) for item in state["messages"])
-    num_ieration = count_tool_visits
-    if num_ieration > MAX_ITERATIONS:
+    """Decide whether to continue or END based on current-turn iteration count."""
+    count_tool_visits = 0
+    for item in reversed(state["messages"]):
+        if isinstance(item, HumanMessage):
+            break
+        if isinstance(item, ToolMessage):
+            count_tool_visits += 1
+    if count_tool_visits > MAX_ITERATIONS:
         return END
     return "execute_tools"
 
@@ -42,7 +47,8 @@ builder.add_edge("execute_tools", "revise")
 
 builder.add_conditional_edges("revise", event_loop, ["execute_tools", END])
 
-graph = builder.compile()
+memory = MemorySaver()
+graph = builder.compile(checkpointer=memory)
 
 if __name__ == "__main__":
     # print(graph.get_graph().draw_mermaid())
@@ -55,7 +61,8 @@ if __name__ == "__main__":
                     "content": "Write about AI-Powered SOC/autonomous soc problem domain, list startups that do that and raised capital",
                 }
             ]
-        }
+        },
+        config={"configurable": {"thread_id": "cli-session"}},
     )
 
     last_message = res["messages"][-1]
