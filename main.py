@@ -6,7 +6,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from chains import first_responder, revisor
 from tool_executor import execute_tools
 
-MAX_ITERATIONS = 2
+MAX_ITERATIONS = 1
 
 
 def draft_node(state: MessagesState):
@@ -44,21 +44,21 @@ builder.add_conditional_edges("revise", event_loop, ["execute_tools", END])
 
 graph = builder.compile()
 
-print(graph.get_graph().draw_mermaid())
+if __name__ == "__main__":
+    # print(graph.get_graph().draw_mermaid())
 
+    res = graph.invoke(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Write about AI-Powered SOC/autonomous soc problem domain, list startups that do that and raised capital",
+                }
+            ]
+        }
+    )
 
-res = graph.invoke(
-    {
-        "messages": [
-            {
-                "role": "user",
-                "content": "Write about AI-Powered SOC/autonomous soc problem domain, list startups that do that and raised capital",
-            }
-        ]
-    }
-)
-
-last_message = res["messages"][-1]
-if isinstance(last_message, AIMessage) and last_message.tool_calls:
-    print(last_message.tool_calls[0]["args"]["answer"])
-print(res)
+    last_message = res["messages"][-1]
+    if isinstance(last_message, AIMessage) and last_message.tool_calls:
+        print(last_message.tool_calls[0]["args"]["answer"])
+    print(res)

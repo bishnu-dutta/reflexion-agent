@@ -13,7 +13,9 @@ from schemas import AnswerQuestion, ReviseAnswer
 
 load_dotenv()
 
-llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", thinking_level="minimal")
+llm = ChatGoogleGenerativeAI(
+    model="gemini-3.5-flash-lite", thinking_level="minimal", timeout=30
+)
 parser = JsonOutputToolsParser(return_id=True)
 parser_pydantic = PydanticToolsParser(tools=[AnswerQuestion])
 
