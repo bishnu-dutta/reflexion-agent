@@ -17,6 +17,7 @@ load_dotenv()
 llm = ChatGoogleGenerativeAI(
     model="gemini-3.5-flash-lite", thinking_level="minimal", timeout=30
 )
+
 parser = JsonOutputToolsParser(return_id=True)
 parser_pydantic = PydanticToolsParser(tools=[AnswerQuestion])
 
@@ -68,13 +69,20 @@ revisor = actor_prompt_template.partial(
 ) | llm.bind_tools(tools=[ReviseAnswer], tool_choice="ReviseAnswer")
 
 
+# Separate LLM for the straight layer (e.g. a different Gemini model or provider)
+straight_llm = ChatGoogleGenerativeAI(model="gemini-3.8-flash", timeout=30)
+
 # not using actor_prompt_template as it has critique & reflection as instructions. We want straight answer here.
 straight_prompt_template = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "You are a helpful, accurate assistant. Current time: {time}. "  # noqa: ISC004
-            "Answer the user's question directly using the required format.",
+            """ 
+            current time: {time}
+            1. {first_instruction}
+            2. You are a helpful, accurate assistant. Current time: {time}. 
+            3. Answer the user's question directly using the required format.,
+            """,
         ),
         MessagesPlaceholder(variable_name="messages"),
     ]
@@ -82,8 +90,13 @@ straight_prompt_template = ChatPromptTemplate.from_messages(
     time=lambda: datetime.datetime.now().isoformat(),
 )
 
+first_straight_prompt_template = straight_prompt_template.partial(
+    # simple pushing {first_instruction} in straight_prompt_template
+    first_instruction="Provide a detailed ~250 words answer."
+)
+
 # keeping the same format. Structured output -> StraightAnswer
-straight_responder = straight_prompt_template | llm.bind_tools(
+straight_responder = first_straight_prompt_template | llm.bind_tools(
     tools=[StraightAnswer], tool_choice="StraightAnswer"
 )
 

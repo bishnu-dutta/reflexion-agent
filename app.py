@@ -28,6 +28,23 @@ with st.sidebar:
     st.caption(f"Thread ID: `{st.session_state.thread_id[:8]}...`")
 
 
+def render_step(step: dict) -> None:
+    """Render a single agent execution step inside a status container."""
+    step_type = step.get("type")
+    if step_type in ("draft", "revise"):
+        st.write(f"**{step['label']}**")
+        with st.expander("View reflection & search queries"):
+            st.markdown(f"**Missing:** {step.get('missing', '')}")
+            st.markdown(f"**Superfluous:** {step.get('superfluous', '')}")
+            st.markdown("**Search Queries:**")
+            for q in step.get("search_queries", []):
+                st.markdown(f"- `{q}`")
+    elif step_type == "search":
+        st.write("🌐 **Web Search Completed** (Tavily)")
+    elif step_type == "straight":
+        st.write("⚡ **Straight Answer Generated**")
+
+
 def render_answer(answer: str, references: list[str]) -> None:
     """Render the final answer and its numbered references."""
     st.markdown(answer)
@@ -42,6 +59,14 @@ for msg in st.session_state.messages:
         if msg["role"] == "user":
             st.markdown(msg["content"])
         else:
+            if msg.get("steps"):
+                with st.status(
+                    msg.get("status_label", "Research complete!"),
+                    state="complete",
+                    expanded=False,
+                ):
+                    for step in msg["steps"]:
+                        render_step(step)
             render_answer(msg["content"], msg.get("references", []))
 
 with st._bottom:
@@ -62,6 +87,12 @@ if prompt := st.chat_input("Ask a research question..."):
     with st.chat_message("assistant"):
         final_answer = None
         final_references = []
+        steps = []
+        status_label = (
+            "Search complete!"
+            if selected_mode == "straight"
+            else "Research complete!"
+        )
 
         with st.status("Running Reflexion Agent...", expanded=True) as status:
             for update in graph.stream(
@@ -84,28 +115,29 @@ if prompt := st.chat_input("Ask a research question..."):
                         and last_msg.tool_calls
                     ):
                         args = last_msg.tool_calls[0]["args"]
-                        label = (
-                            "📝 Initial Draft"
-                            if node_name == "draft"
-                            else "✏️ Revised Draft"
-                        )
-                        st.write(f"**{label}**")
-                        with st.expander("View reflection & search queries"):
-                            st.markdown(
-                                f"**Missing:** {args.get('reflection', {}).get('missing', '')}"
-                            )
-                            st.markdown(
-                                f"**Superfluous:** {args.get('reflection', {}).get('superfluous', '')}"
-                            )
-                            st.markdown("**Search Queries:**")
-                            for q in args.get("search_queries", []):
-                                st.markdown(f"- `{q}`")
+                        step = {
+                            "type": node_name,
+                            "label": (
+                                "📝 Initial Draft"
+                                if node_name == "draft"
+                                else "✏️ Revised Draft"
+                            ),
+                            "missing": args.get("reflection", {}).get("missing", ""),
+                            "superfluous": args.get("reflection", {}).get(
+                                "superfluous", ""
+                            ),
+                            "search_queries": args.get("search_queries", []),
+                        }
+                        steps.append(step)
+                        render_step(step)
 
                         final_answer = args.get("answer")
                         final_references = args.get("references", [])
 
                     elif node_name == "execute_tools":
-                        st.write("🌐 **Web Search Completed** (Tavily)")
+                        step = {"type": "search"}
+                        steps.append(step)
+                        render_step(step)
 
                     elif (
                         node_name == "straight"
@@ -113,11 +145,13 @@ if prompt := st.chat_input("Ask a research question..."):
                         and last_msg.tool_calls
                     ):
                         args = last_msg.tool_calls[0]["args"]
-                        st.write("⚡ **Straight Answer Generated**")
+                        step = {"type": "straight"}
+                        steps.append(step)
+                        render_step(step)
                         final_answer = args.get("answer")
                         final_references = []
 
-            status.update(label="Research complete!", state="complete", expanded=False)
+            status.update(label=status_label, state="complete", expanded=False)
 
         if final_answer:
             render_answer(final_answer, final_references)
@@ -126,5 +160,7 @@ if prompt := st.chat_input("Ask a research question..."):
                     "role": "assistant",
                     "content": final_answer,
                     "references": final_references,
+                    "steps": steps,
+                    "status_label": status_label,
                 }
             )
