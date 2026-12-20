@@ -25,16 +25,19 @@ The objectives of this project are to:
 
 ## Key Implemented Features
 
-- **Stateful Reflexion Graph (`main.py`):** Cyclic LangGraph `StateGraph` using `MessagesState` with `draft`, `execute_tools`, and `revise` nodes controlled by a bounded conditional loop (`MAX_ITERATIONS = 2`).
-- **Structured Tool-Calling Outputs (`schemas.py`):** Enforces `AnswerQuestion` (drafting + reflection + search queries) and `ReviseAnswer` (revised answer + reflection + search queries + references) via `llm.bind_tools(..., tool_choice=...)`.
+- **Dual-Mode LangGraph Orchestration (`main.py`):** Cyclic `StateGraph` using `AgentState` (`MessagesState` + `mode: Literal["revise", "straight"]`) with a `route_mode` conditional entrypoint from `START`:
+  - **Straight Answer (`straight`):** Generates a direct ~250-word response via `straight_responder` and exits immediately to `END` without web search or revision.
+  - **Reflexion Loop (`draft` → `execute_tools` → `revise`):** Iteratively critiques and revises answers using Tavily search results, bounded by `event_loop` (`MAX_ITERATIONS = 2`).
+- **Structured Tool-Calling Outputs (`schemas.py`):** Enforces `StraightAnswer` (direct answer), `AnswerQuestion` (drafting + reflection + search queries), and `ReviseAnswer` (revised answer + reflection + search queries + references) via `llm.bind_tools(..., tool_choice=...)`.
 - **Batched Web Search (`tool_executor.py`):** Wraps `TavilySearch(max_results=3, search_depth="basic")` in a `ToolNode` (`execute_tools`) that runs `tavily_tool.batch(...)` across all generated `search_queries`.
 - **In-Memory Session Checkpointing (`main.py`):** Uses `MemorySaver` keyed by `thread_id` so multi-turn conversations retain message history per session.
 - **Interactive Streamlit UI (`app.py`):**
-  - Streams node updates in real time (`stream_mode="updates"`).
+  - Provides a bottom `st.segmented_control` toggle to switch between **⚡ Straight Answer** (default) and **🔍 Revise (Reflexion)** modes.
+  - Streams node updates in real time (`stream_mode="updates"`) via `render_step`, persisting execution steps and status labels (`"Search complete!"` / `"Research complete!"`) across chat history.
   - Displays collapsible **Initial Draft** and **Revised Draft** panels containing the agent's `missing` critique, `superfluous` critique, and generated `search_queries`.
-  - Shows Tavily web search completion status and renders the final answer alongside a numbered **References** section.
+  - Shows Tavily web search completion status (`🌐 Web Search Completed (Tavily)`) or straight answer generation (`⚡ Straight Answer Generated`) and renders the final answer alongside a numbered **References** section.
   - Provides a **New Chat** sidebar button that rotates the session `thread_id`.
-- **CLI Runner (`main.py`):** Includes a `__main__` entrypoint for running the compiled graph directly from the terminal.
+- **CLI Runner & Graph Export (`main.py`):** Includes a `__main__` entrypoint that exports the compiled graph diagram to `graph.png` via `draw_mermaid_png` and invokes the graph from the terminal.
 
 ---
 
@@ -42,11 +45,11 @@ The objectives of this project are to:
 
 The application separates responsibilities across five Python modules:
 
-1. **Schemas (`schemas.py`):** Defines `Reflection`, `AnswerQuestion`, and `ReviseAnswer` Pydantic models.
-2. **Chains (`chains.py`):** Configures `ChatGoogleGenerativeAI` (`gemini-3.5-flash-lite`, `thinking_level="minimal"`, `timeout=30`) and builds two LCEL runnables (`first_responder` and `revisor`) sharing a common `actor_prompt_template` with dynamic ISO timestamp injection.
+1. **Schemas (`schemas.py`):** Defines `Reflection`, `AnswerQuestion`, `ReviseAnswer`, and `StraightAnswer` Pydantic models.
+2. **Chains (`chains.py`):** Configures `ChatGoogleGenerativeAI` (`llm` as `gemini-3.5-flash-lite` with `thinking_level="minimal"`, `timeout=30`; plus `straight_llm` defined as `gemini-3.8-flash`, `timeout=30`) and builds three LCEL runnables: `first_responder` (`AnswerQuestion`), `revisor` (`ReviseAnswer`), and `straight_responder` (`StraightAnswer`, bound to `llm`).
 3. **Tool Execution (`tool_executor.py`):** Registers `run_queries` as two `StructuredTool`s named `AnswerQuestion` and `ReviseAnswer` inside a LangGraph `ToolNode`, allowing the graph to execute tool calls emitted by either `draft` or `revise`.
-4. **Graph Orchestration (`main.py`):** Connects `START -> draft -> execute_tools -> revise` and evaluates `event_loop` after `revise` to decide whether to run another `execute_tools -> revise` cycle or terminate at `END`.
-5. **Frontend (`app.py`):** Imports the compiled `graph` from `main.py` and streams state updates into a Streamlit chat interface.
+4. **Graph Orchestration (`main.py`):** Uses `AgentState` (`MessagesState` + `mode`) and routes from `START` via `route_mode` to either `straight -> END` or `draft -> execute_tools -> revise`, where `event_loop` evaluates `count_tool_visits > MAX_ITERATIONS` (`2`) to either loop back to `execute_tools` or terminate at `END`.
+5. **Frontend (`app.py`):** Imports the compiled `graph` from `main.py`, exposes a `st.segmented_control` mode selector, and streams state updates via `render_step` into a Streamlit chat interface.
 
 ---
 
@@ -54,13 +57,16 @@ The application separates responsibilities across five Python modules:
 
 ```mermaid
 flowchart TD
-    U["User Prompt (Streamlit UI / CLI)"] --> S(["START"])
-    S --> D["draft (first_responder | AnswerQuestion)"]
+    U["User Prompt + Mode (Streamlit UI / CLI)"] --> S(["START"])
+    S --> M{"route_mode: mode == 'straight'?"}
+    M -- "Yes" --> ST["straight (straight_responder | StraightAnswer)"]
+    ST --> F(["END"])
+    M -- "No (revise)" --> D["draft (first_responder | AnswerQuestion)"]
     D --> T["execute_tools (ToolNode -> TavilySearch.batch)"]
     T --> R["revise (revisor | ReviseAnswer)"]
     R --> E{"event_loop: count_tool_visits > MAX_ITERATIONS (2)?"}
-    E -- "No (count <= 1)" --> T
-    E -- "Yes (count > 1)" --> F(["END"])
+    E -- "No (count <= 2)" --> T
+    E -- "Yes (count > 2)" --> F
     F --> O["Render Final Answer + Numbered References"]
 ```
 
@@ -90,13 +96,14 @@ reflexion-agent/
 │   └── devcontainer.json   # Dev Container config (port 8501, Streamlit auto-start)
 ├── .gitignore
 ├── .python-version         # Pins Python 3.12
-├── app.py                  # Streamlit chat UI & streaming update renderer
-├── chains.py               # Gemini LLM setup, prompt templates, first_responder & revisor
-├── main.py                 # LangGraph StateGraph, event_loop, MemorySaver & CLI entrypoint
+├── app.py                  # Streamlit chat UI, mode toggle & step renderer
+├── chains.py               # Gemini LLM setup, prompt templates & LCEL responders
+├── graph.png               # Compiled LangGraph Mermaid diagram generated by main.py
+├── main.py                 # LangGraph StateGraph, route_mode, event_loop & CLI entrypoint
 ├── pyproject.toml          # Project metadata and dependencies
 ├── README.md               # Project documentation
 ├── requirements.txt        # Pinned dependencies exported via uv
-├── schemas.py              # Pydantic models: Reflection, AnswerQuestion, ReviseAnswer
+├── schemas.py              # Pydantic models: Reflection, AnswerQuestion, ReviseAnswer, StraightAnswer
 ├── tool_executor.py        # TavilySearch setup & LangGraph ToolNode
 └── uv.lock                 # uv lockfile
 ```
@@ -187,21 +194,26 @@ uv run python main.py
 
 ## Agent Workflow
 
-1. **Initial Draft (`draft_node`):**
+1. **Mode Routing (`route_mode`):**
+   - Inspects `state.get("mode")` at `START`.
+   - If `mode == "straight"`, routes to `straight_node` (`straight_responder` with `StraightAnswer`) and immediately terminates at `END`.
+   - Otherwise (default `"revise"` mode), routes to `draft_node` to begin the Reflexion loop.
+2. **Initial Draft (`draft_node`):**
    - Receives `state["messages"]` and invokes `first_responder`.
    - Forces a tool call to `AnswerQuestion`, producing an initial ~250-word `answer`, a `reflection` (`missing` and `superfluous` critiques), and 1–2 `search_queries`.
-2. **Web Search (`execute_tools`):**
+3. **Web Search (`execute_tools`):**
    - LangGraph's `ToolNode` intercepts the `AnswerQuestion` (or `ReviseAnswer`) tool call and invokes `run_queries(search_queries, **kwargs)`.
    - `tavily_tool.batch(...)` executes each query (`max_results=3`, `search_depth="basic"`) and appends a `ToolMessage` to `state["messages"]`.
-3. **Revision (`revise_node`):**
+4. **Revision (`revise_node`):**
    - Invokes `revisor` with the full conversation and search results.
    - Forces a tool call to `ReviseAnswer`, updating `answer` (targeting <= 250 words), adding numerical citations, populating `references`, and generating a new `reflection` and `search_queries`.
-4. **Loop Control (`event_loop`):**
+5. **Loop Control (`event_loop`):**
    - Counts `ToolMessage` entries in `state["messages"]` since the most recent `HumanMessage`.
    - With `MAX_ITERATIONS = 2`:
-     - After the **1st** `execute_tools` + `revise` pass, `count_tool_visits` is `1` (`1 > 1` is `False`), so the graph routes back to `execute_tools` for a second search and revision pass.
-     - After the **2nd** `execute_tools` + `revise` pass, `count_tool_visits` is `2` (`2 > 1` is `True`), so the graph transitions to `END`.
-   - Each user turn therefore executes **1 `draft`**, **2 `execute_tools`**, and **2 `revise`** steps.
+     - After the **1st** `execute_tools` + `revise` pass, `count_tool_visits` is `1` (`1 > 2` is `False`), so the graph routes back to `execute_tools`.
+     - After the **2nd** `execute_tools` + `revise` pass, `count_tool_visits` is `2` (`2 > 2` is `False`), so the graph routes back to `execute_tools` once more.
+     - After the **3rd** `execute_tools` + `revise` pass, `count_tool_visits` is `3` (`3 > 2` is `True`), so the graph transitions to `END`.
+   - Each `"revise"` turn therefore executes **1 `draft`**, **3 `execute_tools`**, and **3 `revise`** steps.
 
 ---
 
@@ -215,8 +227,10 @@ Write about AI-Powered SOC/autonomous soc problem domain, list startups that do 
 
 ### Structured Output Schema
 
-At each `draft` and `revise` step, the model returns an `AIMessage` containing a tool call whose `args` dictionary matches the Pydantic schema:
+At each `straight`, `draft`, and `revise` step, the model returns an `AIMessage` containing a tool call whose `args` dictionary matches the Pydantic schema:
 
+- **`straight` (`StraightAnswer`):**
+  - `answer`: direct ~250-word response without reflection, search queries, or references
 - **`draft` (`AnswerQuestion`):**
   - `answer`: ~250-word initial response
   - `reflection.missing`: critique of omitted information
