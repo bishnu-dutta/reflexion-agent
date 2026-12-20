@@ -70,7 +70,9 @@ revisor = actor_prompt_template.partial(
 
 
 # Separate LLM for the straight layer (e.g. a different Gemini model or provider)
-straight_llm = ChatGoogleGenerativeAI(model="gemini-3.8-flash", timeout=30)
+straight_llm = ChatGoogleGenerativeAI(
+    model="gemini-3.8-flash", thinking_level="low", timeout=30
+)
 
 # not using actor_prompt_template as it has critique & reflection as instructions. We want straight answer here.
 straight_prompt_template = ChatPromptTemplate.from_messages(
@@ -96,7 +98,7 @@ first_straight_prompt_template = straight_prompt_template.partial(
 )
 
 # keeping the same format. Structured output -> StraightAnswer
-straight_responder = first_straight_prompt_template | llm.bind_tools(
+straight_responder = first_straight_prompt_template | straight_llm.bind_tools(
     tools=[StraightAnswer], tool_choice="StraightAnswer"
 )
 
