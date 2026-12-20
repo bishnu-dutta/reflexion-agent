@@ -66,7 +66,7 @@ flowchart TD
     T --> R["revise (revisor | ReviseAnswer)"]
     R --> E{"event_loop: count_tool_visits > MAX_ITERATIONS (2)?"}
     E -- "No (count <= 2)" --> T
-    E -- "Yes (count > 2)" --> F
+    E -- "Yes (count > 2)" --> F(["END"])
     F --> O["Render Final Answer + Numbered References"]
 ```
 
