@@ -1,7 +1,6 @@
 import datetime
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage
 from langchain_core.output_parsers.openai_tools import (
     JsonOutputToolsParser,
     PydanticToolsParser,
@@ -9,16 +8,20 @@ from langchain_core.output_parsers.openai_tools import (
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from schemas import AnswerQuestion, ReviseAnswer
+from schemas import AnswerQuestion, ReviseAnswer, StraightAnswer
 
 load_dotenv()
 
+
+# initializing chat model
 llm = ChatGoogleGenerativeAI(
     model="gemini-3.5-flash-lite", thinking_level="minimal", timeout=30
 )
 parser = JsonOutputToolsParser(return_id=True)
 parser_pydantic = PydanticToolsParser(tools=[AnswerQuestion])
 
+
+# first instruction
 actor_prompt_template = ChatPromptTemplate.from_messages(
     [
         (
@@ -39,13 +42,16 @@ actor_prompt_template = ChatPromptTemplate.from_messages(
 )
 
 first_responder_prompt_template = actor_prompt_template.partial(
+    # simple pushing {first_instruction} in actor_prompt_template
     first_instruction="Provide a detailed ~250 words answer."
 )
 
+# creating the LCEL chain to invoke the first responder in a structured format i.e AnswerQuestion
 first_responder = first_responder_prompt_template | llm.bind_tools(
     tools=[AnswerQuestion], tool_choice="AnswerQuestion"
 )
 
+# revisor instruction
 revise_instructions = """
 Revise your previous answer using the new information.
 - You should use the previous critique to add important information to your answer.
@@ -57,8 +63,29 @@ Revise your previous answer using the new information.
 """
 
 revisor = actor_prompt_template.partial(
+    # Using actor_prompt_template to avoid repetitive code. And using revise_instructions -> {first_instructions}
     first_instruction=revise_instructions
 ) | llm.bind_tools(tools=[ReviseAnswer], tool_choice="ReviseAnswer")
+
+
+# not using actor_prompt_template as it has critique & reflection as instructions. We want straight answer here.
+straight_prompt_template = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You are a helpful, accurate assistant. Current time: {time}. "  # noqa: ISC004
+            "Answer the user's question directly using the required format.",
+        ),
+        MessagesPlaceholder(variable_name="messages"),
+    ]
+).partial(
+    time=lambda: datetime.datetime.now().isoformat(),
+)
+
+# keeping the same format. Structured output -> StraightAnswer
+straight_responder = straight_prompt_template | llm.bind_tools(
+    tools=[StraightAnswer], tool_choice="StraightAnswer"
+)
 
 
 # if __name__ == "__main__":

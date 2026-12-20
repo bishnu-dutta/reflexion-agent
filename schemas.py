@@ -22,3 +22,9 @@ class ReviseAnswer(AnswerQuestion):
     references: list[str] = Field(
         description="citations motivating your updated answer."
     )
+
+
+class StraightAnswer(BaseModel):
+    """Answer the question directly without reflection or search."""
+
+    answer: str = Field(description="Direct, clear answer to the question")

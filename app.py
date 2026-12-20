@@ -44,6 +44,16 @@ for msg in st.session_state.messages:
         else:
             render_answer(msg["content"], msg.get("references", []))
 
+with st._bottom:
+    mode_label = st.segmented_control(
+        "Answer Layer",
+        options=["⚡ Straight Answer", "🔍 Revise (Reflexion)"],
+        default="⚡ Straight Answer",
+        label_visibility="collapsed",
+    )
+
+selected_mode = "straight" if mode_label != "🔍 Revise (Reflexion)" else "revise"
+
 if prompt := st.chat_input("Ask a research question..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
@@ -55,7 +65,10 @@ if prompt := st.chat_input("Ask a research question..."):
 
         with st.status("Running Reflexion Agent...", expanded=True) as status:
             for update in graph.stream(
-                {"messages": [{"role": "user", "content": prompt}]},
+                {
+                    "messages": [{"role": "user", "content": prompt}],
+                    "mode": selected_mode,
+                },
                 config={"configurable": {"thread_id": st.session_state.thread_id}},
                 stream_mode="updates",
             ):
@@ -94,9 +107,17 @@ if prompt := st.chat_input("Ask a research question..."):
                     elif node_name == "execute_tools":
                         st.write("🌐 **Web Search Completed** (Tavily)")
 
-            status.update(
-                label="Research complete!", state="complete", expanded=False
-            )
+                    elif (
+                        node_name == "straight"
+                        and isinstance(last_msg, AIMessage)
+                        and last_msg.tool_calls
+                    ):
+                        args = last_msg.tool_calls[0]["args"]
+                        st.write("⚡ **Straight Answer Generated**")
+                        final_answer = args.get("answer")
+                        final_references = []
+
+            status.update(label="Research complete!", state="complete", expanded=False)
 
         if final_answer:
             render_answer(final_answer, final_references)
